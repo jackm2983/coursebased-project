@@ -4,7 +4,7 @@ import random
 import matplotlib.pyplot as plt
 import networkx as nx
 
-NUM_RADIOS = 20
+NUM_RADIOS = 30
 AREA_SIZE_M = 2000
 MAX_LINK_RANGE_M = 500
 
@@ -57,7 +57,7 @@ for node, (x, y) in positions.items():
         plt.annotate(str(node), (x, y), xytext=(4, 4),
                      textcoords="offset points")
 
-plt.title("Multi-hop LoRa mesh network")
+plt.title("LoRa mesh network")
 plt.xlabel("x position (m)")
 plt.ylabel("y position (m)")
 plt.gca().set_aspect("equal")
