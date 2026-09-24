@@ -1,0 +1,4 @@
+__pycache__
+*.png
+*.csv
+results_monte_carlo/

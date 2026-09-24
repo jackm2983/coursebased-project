@@ -1,0 +1,1 @@
+python -m lora_energy_sim.run_experiments --trials 10 --node-counts 10 30 60 100
