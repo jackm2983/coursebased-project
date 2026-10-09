@@ -13,6 +13,7 @@ literature.
 from __future__ import annotations
 
 import math
+import statistics
 from dataclasses import dataclass
 
 import numpy as np
@@ -30,7 +31,7 @@ class Phy:
 # --- energy model: semtech sx1262 -----------------------------------------
 
 SUPPLY_VOLTAGE_V = 3.3      # sx1262 reference design supply voltage
-SLEEP_CURRENT_MA = 0.0016   # ~1.6 uA typ/max midpoint, sx1262 datasheet
+SLEEP_CURRENT_MA = 0.0012   # ~1.6 uA typ/max midpoint, sx1262 datasheet
 RX_CURRENT_MA = 10.1        # rx boosted mode, sx1262 datasheet
 
 # tx current is datasheet-confirmed only at 17/20/22 dbm (s62f sx1262
@@ -140,3 +141,28 @@ def draw_link_success(distance_m: float, phy: Phy, rng: np.random.Generator,
     shadow_db = rng.normal(0.0, sigma_db)
     margin = link_margin_db(distance_m, phy) + shadow_db
     return margin > 0.0
+
+def max_range_m(phy: Phy, reliability_target: float = 0.90,
+                 sigma_db: float = SHADOW_SIGMA_DB) -> float:
+    """distance at which link_pdr(phy) just clears reliability_target.
+ 
+    inverts the same equations link_pdr uses instead of searching: solve
+    for how much path loss can be spent while still leaving the margin a
+    normal distribution needs to clear the target that often, then solve
+    path_loss_db for the distance that produces exactly that much loss.
+    """
+    required_margin_db = statistics.NormalDist().inv_cdf(reliability_target) * sigma_db
+    allowed_path_loss_db = (phy.tx_dbm - sensitivity_dbm(phy.sf, phy.bw_khz)
+                             + CODING_GAIN_DB[phy.cr] - required_margin_db)
+    exponent = (allowed_path_loss_db - FREE_SPACE_PATH_LOSS_1M_DB) / (10 * PATH_LOSS_EXPONENT)
+    return 10 ** exponent
+ 
+ 
+if __name__ == '__main__':
+    best_range_phy = Phy(sf=12, bw_khz=125.0, cr=4, tx_dbm=22)
+    for target in (0.50, 0.90):
+        distance_km = max_range_m(best_range_phy, reliability_target=target) / 1000
+        print(f'sf{best_range_phy.sf}, {int(best_range_phy.bw_khz)} khz, '
+              f'cr 4/{best_range_phy.cr + 4}, {best_range_phy.tx_dbm} dbm, '
+              f'{target:.0%} reliability: {distance_km:.1f} km')
+ 
