@@ -1,4 +1,3 @@
-"""monte carlo runs of the lorawan star over random topologies."""
 
 from pathlib import Path
 
