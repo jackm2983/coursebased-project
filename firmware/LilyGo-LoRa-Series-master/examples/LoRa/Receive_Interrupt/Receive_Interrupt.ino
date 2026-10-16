@@ -4,7 +4,7 @@
 #define MEASURE_PIN 4
 #define CONFIG_RADIO_FREQ 915.0
 #define CONFIG_RADIO_OUTPUT_POWER 22
-#define CONFIG_RADIO_BW 125.0
+#define CONFIG_RADIO_BW 250.0
 
 SX1262 radio = new Module(
   RADIO_CS_PIN,
@@ -60,7 +60,7 @@ void setup() {
   radio.setPacketReceivedAction(setFlag);
   radio.setFrequency(CONFIG_RADIO_FREQ);
   radio.setBandwidth(CONFIG_RADIO_BW);
-  radio.setSpreadingFactor(5);
+  radio.setSpreadingFactor(11);
   radio.setCodingRate(6);
   radio.setSyncWord(0xAB);
   radio.setOutputPower(CONFIG_RADIO_OUTPUT_POWER);

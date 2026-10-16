@@ -1,5 +1,11 @@
 """meshtastic-style mesh: every packet is flooded toward the gateway."""
 
+"""SNR-based wait: sorting the nodes in a level by frontier_margin, the margin at which each one heard the packet, weakest first. This stands in for Meshtastic’s shorter wait at lower SNR.
+Skipping cancelled nodes: a node whose pending flag was cleared doesn’t transmit.
+Cancellation: after each transmission, every node still waiting that heard it has its pending flag cleared. This is the line that makes it managed.
+Duplicate check: seen tracks which nodes already have the packet, so only first copies join the next level.
+Hop limit and gateway: the outer loop runs hop_limit + 1 levels, and the gateway is removed from the relays."""
+
 import numpy as np
 
 import phy as phy_model
@@ -13,6 +19,7 @@ PAYLOAD_BYTES = HEADER_BYTES + PROTOBUF_BYTES + APP_PAYLOAD_BYTES
 PREAMBLE_SYMBOLS = 16
 
 # long_fast preset at max power, hop limit 3 (up to 3 relays)
+# default meshtastic setting
 LONG_FAST = Phy(sf=11, bw_khz=250.0, cr=1, tx_dbm=22)
 HOP_LIMIT = 3
 
