@@ -1,3 +1,4 @@
+"""monte carlo runs of the lorawan star over random topologies."""
 
 from pathlib import Path
 
@@ -52,17 +53,20 @@ def plot_sf_map(out_path):
 
 
 def plot_vs_distance(df, out_path):
-    fig, axes = plt.subplots(1, 2, figsize=(12, 4.6))
+    fig, axes = plt.subplots(1, 3, figsize=(17, 4.6))
     edges = np.linspace(0, AREA_RADIUS_M, 11)
     for variant, g in df.groupby('variant'):
         grouped = g.groupby(pd.cut(g.distance_m, edges), observed=True)
         x = [iv.mid / 1000 for iv in grouped.groups.keys()]
         axes[0].plot(x, grouped.pdr.mean(), marker='o', label=variant)
-        axes[1].plot(x, grouped.energy_per_delivered_mj.median(), marker='o', label=variant)
+        axes[1].plot(x, grouped.energy_mj.sum() / grouped.pdr.sum(), marker='o', label=variant)
+        axes[2].plot(x, grouped.node_power_mw.mean(), marker='o', label=variant)
     axes[0].set(xlabel='Distance from gateway (km)', ylabel='Packet delivery ratio', ylim=(0, 1.05),
-                title='Delivery vs distance (mean)')
+                title='Delivery vs distance')
     axes[1].set(xlabel='Distance from gateway (km)', ylabel='Energy per delivered packet (mJ)',
-                yscale='log', title='Energy vs distance (median)')
+                title='Uplink cycle energy above sleep\n(total energy / total delivered)')
+    axes[2].set(xlabel='Distance from gateway (km)', ylabel='Average board power (mW)',
+                title=f'Node average power, {INTERVAL_S // 60} min reporting')
     for ax in axes:
         ax.grid(alpha=.3, which='both')
         ax.legend()
@@ -93,6 +97,7 @@ if __name__ == '__main__':
     plot_vs_distance(df, OUT / 'star_vs_distance.png')
     plot_vs_node_count(df, OUT / 'star_vs_node_count.png')
     summary = df.groupby(['variant', 'node_count']).agg(
-        pdr=('pdr', 'mean'), energy_per_delivered_mj=('energy_per_delivered_mj', 'median'))
+        pdr=('pdr', 'mean'), cycle_energy_mj=('energy_mj', 'median'),
+        node_power_mw=('node_power_mw', 'median'))
     print(summary.round(3).to_string())
     print(f'saved plots to {OUT}')

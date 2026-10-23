@@ -1,31 +1,61 @@
-"""meshtastic-style mesh: every packet is flooded toward the gateway."""
+"""mesh forwarding policies over a meshtastic-style network.
 
-"""SNR-based wait: sorting the nodes in a level by frontier_margin, the margin at which each one heard the packet, weakest first. This stands in for Meshtastic’s shorter wait at lower SNR.
-Skipping cancelled nodes: a node whose pending flag was cleared doesn’t transmit.
-Cancellation: after each transmission, every node still waiting that heard it has its pending flag cleared. This is the line that makes it managed.
-Duplicate check: seen tracks which nodes already have the packet, so only first copies join the next level.
-Hop limit and gateway: the outer loop runs hop_limit + 1 levels, and the gateway is removed from the relays."""
+basic    every node relays every new packet once
+managed  meshtastic managed flooding: weak-snr receivers relay first, and a
+         waiting node cancels if it hears another relay of the same packet
+airtime  airtime-aware forwarding: only nodes closer to the gateway (in
+         expected airtime) relay, most progress first, and a waiting node
+         cancels if it hears a relay at least as close as itself. if no
+         closer node hears a relay, the nodes that did hear it relay instead
+
+all three use the same preset, packet, power, and hop limit.
+
+energy is board level. every mesh node listens continuously, so its
+baseline is the listening current. each transmission costs the extra above
+listening. receiving costs nothing extra, since the board draws the same
+current whether or not a packet is arriving.
+"""
+
+import heapq
+import math
 
 import numpy as np
 
 import phy as phy_model
 from phy import Phy
 
+POLICIES = ('basic', 'managed', 'airtime')
+
 # meshtastic packet: 16-byte header, ~4 bytes of protobuf, then the app payload
 APP_PAYLOAD_BYTES = 10
 HEADER_BYTES = 16
 PROTOBUF_BYTES = 4
 PAYLOAD_BYTES = HEADER_BYTES + PROTOBUF_BYTES + APP_PAYLOAD_BYTES
+COST_FIELD_BYTES = 1                               # airtime policy carries the relay's cost
+BEACON_BYTES = HEADER_BYTES + PROTOBUF_BYTES + 2   # gateway beacon with a 2-byte cost
 PREAMBLE_SYMBOLS = 16
 
 # long_fast preset at max power, hop limit 3 (up to 3 relays)
-# default meshtastic setting
 LONG_FAST = Phy(sf=11, bw_khz=250.0, cr=1, tx_dbm=22)
 HOP_LIMIT = 3
+MIN_LINK_PDR = 0.10  # links weaker than this are ignored when computing gateway cost
 
-AIRTIME_S = phy_model.airtime_s(LONG_FAST, PAYLOAD_BYTES, PREAMBLE_SYMBOLS)
-TX_ENERGY_J = phy_model.tx_energy_j(LONG_FAST, PAYLOAD_BYTES, PREAMBLE_SYMBOLS)
-RX_ENERGY_J = phy_model.rx_energy_j(LONG_FAST, PAYLOAD_BYTES, PREAMBLE_SYMBOLS)
+
+def payload_bytes(policy):
+    return PAYLOAD_BYTES + (COST_FIELD_BYTES if policy == 'airtime' else 0)
+
+
+def packet_timing(policy):
+    """(airtime_s, tx_extra_energy_j) for one packet under this policy."""
+    size = payload_bytes(policy)
+    return (phy_model.airtime_s(LONG_FAST, size, PREAMBLE_SYMBOLS),
+            phy_model.tx_extra_energy_j(LONG_FAST, size, PREAMBLE_SYMBOLS))
+
+
+def beacon_timing():
+    """(airtime_s, tx_extra_energy_j) for one gateway beacon."""
+    return (phy_model.airtime_s(LONG_FAST, BEACON_BYTES, PREAMBLE_SYMBOLS),
+            phy_model.tx_extra_energy_j(LONG_FAST, BEACON_BYTES, PREAMBLE_SYMBOLS))
 
 
 def margin_matrix_db(distances, config=LONG_FAST):
@@ -38,31 +68,103 @@ def margin_matrix_db(distances, config=LONG_FAST):
     return margins
 
 
-def simulate_flood(source, margins, rng, managed=True, hop_limit=HOP_LIMIT, success=None):
-    """one packet flooded from `source`. node 0 is the gateway.
+def link_pdr_matrix(margins):
+    # mean link delivery probability for every node pair
+    n = margins.shape[0]
+    pdr = np.zeros((n, n))
+    for i in range(n):
+        for j in range(n):
+            if i != j:
+                pdr[i, j] = 0.5 * (1.0 + math.erf(margins[i, j] / (phy_model.SHADOW_SIGMA_DB * math.sqrt(2))))
+    return pdr
 
-    managed: receivers with weaker snr rebroadcast first, and a node cancels
-    its rebroadcast if it hears another node relay the same packet first.
-    basic: every node relays every new packet once.
+
+def gateway_cost(margins, airtime_s):
+    """expected airtime from each node to the gateway (node 0), in seconds.
+
+    link cost is airtime / link pdr, the expected airtime to get one packet
+    across. a node's cost is the cheapest sum over any path to the gateway.
+    this is the value a gateway beacon flood converges to, computed directly.
+    nodes with no usable path get infinity.
+    """
+    n = margins.shape[0]
+    pdr = link_pdr_matrix(margins)
+    cost = np.full(n, np.inf)
+    cost[0] = 0.0
+    done = np.zeros(n, dtype=bool)
+    heap = [(0.0, 0)]
+    while heap:
+        c, node = heapq.heappop(heap)
+        if done[node]:
+            continue
+        done[node] = True
+        for other in np.flatnonzero((pdr[node] >= MIN_LINK_PDR) & ~done):
+            candidate = c + airtime_s / pdr[node, other]
+            if candidate < cost[other]:
+                cost[other] = candidate
+                heapq.heappush(heap, (candidate, other))
+    return cost
+
+
+def beacon_round(margins, rng, airtime_s):
+    """one gateway beacon flood that teaches every node its cost to the gateway.
+
+    the gateway beacons cost 0. a node that hears a beacon estimates the link
+    from its snr (the mean link pdr here) and keeps the cheapest cost it has
+    heard. nodes beacon once, in order of cost, the way a cost-scaled wait
+    would order them. every link gets a fresh fading draw, so nodes only
+    learn from beacons they actually decode. returns the learned cost and
+    per-node transmissions for this round.
+    """
+    n = margins.shape[0]
+    pdr = link_pdr_matrix(margins)
+    cost = np.full(n, np.inf)
+    cost[0] = 0.0
+    sent = np.zeros(n, dtype=bool)
+    tx = np.zeros(n)
+    heap = [(0.0, 0)]
+    while heap:
+        c, node = heapq.heappop(heap)
+        if sent[node] or c > cost[node]:
+            continue
+        sent[node] = True
+        tx[node] += 1
+        heard = margins[node] + rng.normal(0.0, phy_model.SHADOW_SIGMA_DB, n) > 0
+        heard[node] = False
+        for other in np.flatnonzero(heard & ~sent & (pdr[node] >= MIN_LINK_PDR)):
+            candidate = c + airtime_s / pdr[node, other]
+            if candidate < cost[other]:
+                cost[other] = candidate
+                heapq.heappush(heap, (candidate, other))
+    return cost, tx
+
+
+def simulate_flood(source, margins, rng, policy='managed', cost=None, hop_limit=HOP_LIMIT, success=None):
+    """one packet from `source` toward the gateway (node 0) under `policy`.
+
+    the packet spreads one hop level at a time. within a level, waiting nodes
+    transmit in policy order. a node waiting in this level, or queued for the
+    next one, cancels when it hears a relay that makes its own redundant.
     success[a, b] is an optional collision-survival probability (channel.py).
     """
+    if policy == 'airtime' and cost is None:
+        raise ValueError('airtime policy needs gateway cost')
     n = margins.shape[0]
     seen = np.zeros(n, dtype=bool)
     seen[source] = True
     tx_count = np.zeros(n)
     rx_count = np.zeros(n)
     frontier = np.array([source])
-    frontier_margin = np.array([0.0])
     gateway_hops = None
 
     for level in range(hop_limit + 1):
         if frontier.size == 0:
             break
-        if managed:
-            frontier = frontier[np.argsort(frontier_margin)]
         pending = np.zeros(n, dtype=bool)
         pending[frontier] = True
-        next_nodes, next_margins = [], []
+        queued = np.zeros(n, dtype=bool)
+        fallback = np.zeros(n, dtype=bool)
+        key = np.full(n, np.inf)
 
         for sender in frontier:
             if not pending[sender]:
@@ -73,10 +175,19 @@ def simulate_flood(source, margins, rng, managed=True, hop_limit=HOP_LIMIT, succ
             # fresh shadow fading draw for every link this transmission reaches
             margin = margins[sender] + rng.normal(0.0, phy_model.SHADOW_SIGMA_DB, n)
             heard = margin > 0
+            heard[sender] = False
             if success is not None:
                 heard &= rng.random(n) < success[sender]
-            if managed:
-                pending &= ~heard
+
+            # waiting nodes that this relay makes redundant cancel
+            if policy == 'managed':
+                cancel = heard & seen
+            elif policy == 'airtime':
+                cancel = heard & (cost >= cost[sender])
+            else:
+                cancel = np.zeros(n, dtype=bool)
+            pending &= ~cancel
+            queued &= ~cancel
 
             new = heard & ~seen
             seen |= new
@@ -84,57 +195,76 @@ def simulate_flood(source, margins, rng, managed=True, hop_limit=HOP_LIMIT, succ
             if new[0] and gateway_hops is None:
                 gateway_hops = level + 1
             new[0] = False  # the gateway is the destination and never relays
-            idx = np.flatnonzero(new)
-            next_nodes.append(idx)
-            next_margins.append(margin[idx])
 
-        frontier = np.concatenate(next_nodes) if next_nodes else np.array([], dtype=int)
-        frontier_margin = np.concatenate(next_margins) if next_margins else np.array([])
+            if policy == 'airtime':
+                eligible = new & (cost < cost[sender])
+                fallback |= new & ~eligible
+                key[eligible] = cost[eligible]          # most progress first
+            else:
+                eligible = new
+                key[eligible] = margin[eligible]        # weakest snr first (basic ignores order)
+            queued |= eligible
+
+        frontier = np.flatnonzero(queued)
+        if policy == 'airtime' and frontier.size == 0 and gateway_hops is None:
+            frontier = np.flatnonzero(fallback)
+            key[frontier] = cost[frontier]
+        if policy != 'basic':
+            frontier = frontier[np.argsort(key[frontier], kind='stable')]
 
     return {'delivered': gateway_hops is not None, 'hops': gateway_hops,
             'tx_count': tx_count, 'rx_count': rx_count}
 
 
-def simulate_mesh(distances, rng, interval_s=600, managed=True, repeats=5):
+def simulate_mesh(distances, rng, interval_s=600, policy='managed', repeats=5,
+                  margins=None, cost=None, beacon_interval_s=3600):
     """per-node results for one topology, same layout as lorawan.simulate_star.
 
-    every node floods `repeats` packets. energy counts every transmission and
-    each node's reception of a new copy. the gateway is mains powered, so its
-    reception energy is not counted.
+    every node sends `repeats` packets. energy_mj is the transmission energy
+    above listening, summed over every node that transmitted a packet.
+    node_power_mw is each node's average board power: listening plus its own
+    transmissions and relays, plus one gateway beacon per beacon interval
+    for the airtime policy. if no cost is given, the airtime policy uses the
+    converged cost from gateway_cost.
     """
-    margins = margin_matrix_db(distances)
+    if margins is None:
+        margins = margin_matrix_db(distances)
+    airtime, tx_extra = packet_timing(policy)
+    if policy == 'airtime' and cost is None:
+        cost = gateway_cost(margins, airtime)
     n = distances.shape[0]
     node_tx = np.zeros(n)
-    node_rx = np.zeros(n)
     pdr, energy, hops, transmissions = [], [], [], []
 
     for source in range(1, n):
-        floods = [simulate_flood(source, margins, rng, managed) for _ in range(repeats)]
+        floods = [simulate_flood(source, margins, rng, policy, cost) for _ in range(repeats)]
         tx = np.mean([f['tx_count'] for f in floods], axis=0)
-        rx = np.mean([f['rx_count'] for f in floods], axis=0)
-        rx[0] = 0.0
         node_tx += tx
-        node_rx += rx
         delivered_hops = [f['hops'] for f in floods if f['delivered']]
         pdr.append(np.mean([f['delivered'] for f in floods]))
-        energy.append(tx.sum() * TX_ENERGY_J + rx.sum() * RX_ENERGY_J)
+        energy.append(tx.sum() * tx_extra)
         hops.append(np.mean(delivered_hops) if delivered_hops else np.nan)
         transmissions.append(tx.sum())
 
     pdr = np.array(pdr)
     energy = np.array(energy)
+    transmissions = np.array(transmissions)
     with np.errstate(divide='ignore', invalid='ignore'):
         energy_per_delivered = np.where(pdr > 0.01, energy / pdr, np.nan)
 
-    # node_tx is how often each node transmits per reporting round (one packet per source)
+    # each node's transmissions per reporting round, as average power
+    node_power_w = phy_model.baseline_power_w(phy_model.BOARD_LISTEN_MA) + node_tx[1:] * tx_extra / interval_s
+    if policy == 'airtime':
+        node_power_w = node_power_w + beacon_timing()[1] / beacon_interval_s
+
     return {
         'distance_m': distances[0, 1:],
         'pdr': pdr,
         'energy_mj': 1000 * energy,
         'energy_per_delivered_mj': 1000 * energy_per_delivered,
         'hops': np.array(hops),
-        'transmissions': np.array(transmissions),
-        'tx_duty_cycle': node_tx[1:] * AIRTIME_S / interval_s,
-        'node_energy_mj_per_hour': 1000 * (node_tx[1:] * TX_ENERGY_J + node_rx[1:] * RX_ENERGY_J)
-                                   * 3600 / interval_s,
+        'transmissions': transmissions,
+        'airtime_s': transmissions * airtime,
+        'tx_duty_cycle': node_tx[1:] * airtime / interval_s,
+        'node_power_mw': 1000 * node_power_w,
     }

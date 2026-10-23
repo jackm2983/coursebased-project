@@ -1,4 +1,4 @@
-"""energy model plots from phy.py."""
+"""energy model plots from phy.py, board level."""
 
 from __future__ import annotations
 
@@ -14,6 +14,14 @@ PREAMBLE_SYMBOLS = 16   # meshtastic preamble
 SPREADING_FACTORS = range(7, 13)
 BANDWIDTHS_KHZ = (125.0, 250.0, 500.0)
 TX_POWERS_DBM = (2, 5, 8, 11, 14, 17, 20, 22)
+
+STATE_LEVELS = (
+    ('Active (MCU busy)', phy_model.BOARD_ACTIVE_MA, '#555555'),
+    ('Listening', phy_model.BOARD_LISTEN_MA, '#009e73'),
+    ('Radio standby', phy_model.BOARD_STANDBY_MA, '#56b4e9'),
+    ('Radio asleep, MCU awake', phy_model.BOARD_IDLE_MA, '#0072b2'),
+    ('Light sleep', phy_model.BOARD_SLEEP_MA, '#cc79a7'),
+)
 
 
 def plot_energy_model(out_path):
@@ -31,20 +39,21 @@ def plot_energy_model(out_path):
                    title='Receiver sensitivity (noise floor + NF + required SNR)')
 
     axes[1, 0].plot(TX_POWERS_DBM, [phy_model.tx_current_ma(p) for p in TX_POWERS_DBM],
-                    marker='o', color='#d55e00')
-    axes[1, 0].set(xlabel='Configured TX power (dBm)', ylabel='TX current (mA)',
-                   title='SX1262 TX current model')
+                    marker='o', color='#d55e00', label='Transmitting')
+    for label, level, color in STATE_LEVELS:
+        axes[1, 0].axhline(level, color=color, ls='--', lw=1.2, label=label)
+    axes[1, 0].set(xlabel='Configured TX power (dBm)', ylabel='Board current (mA)', ylim=(0, None),
+                   title=f'Measured board current by state ({phy_model.SUPPLY_VOLTAGE_V:g} V)')
 
     for power in (2, 8, 14, 17, 20, 22):
-        energy_mj = [1000 * phy_model.tx_energy_j(Phy(sf, 125.0, 1, power), PAYLOAD_BYTES, PREAMBLE_SYMBOLS)
+        energy_mj = [1000 * phy_model.tx_extra_energy_j(Phy(sf, 125.0, 1, power), PAYLOAD_BYTES, PREAMBLE_SYMBOLS)
                      for sf in SPREADING_FACTORS]
         axes[1, 1].plot(SPREADING_FACTORS, energy_mj, marker='o', label=f'{power} dBm')
-    axes[1, 1].set(xlabel='Spreading factor', ylabel='TX energy per packet (mJ)', yscale='log',
-                   title='TX energy per packet, 125 kHz, CR 4/5')
+    axes[1, 1].set(xlabel='Spreading factor', ylabel='TX energy above listening (mJ)', yscale='log',
+                   title='Board energy per transmission, 125 kHz, CR 4/5')
 
     for ax in axes.flat:
         ax.grid(alpha=.3, which='both')
-    for ax in (axes[0, 0], axes[0, 1], axes[1, 1]):
         ax.legend(fontsize=8)
 
     fig.tight_layout()

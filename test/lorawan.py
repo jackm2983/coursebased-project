@@ -1,4 +1,9 @@
-"""lorawan-style star network: every node uplinks straight to the gateway."""
+"""lorawan-style star network: every node uplinks straight to the gateway.
+
+energy is board level. a node sleeps between uplinks, and each uplink costs
+the class a cycle above sleep: radio preparation, the transmission, then the
+mcu waiting through both receive windows (casals et al. 2017).
+"""
 
 import numpy as np
 
@@ -21,13 +26,25 @@ LORAWAN_CR = 1                 # coding rate fixed at 4/5
 TX_POWERS_DBM = (2, 5, 8, 11, 14, 17, 20, 22)
 RELIABILITY_TARGET = 0.90
 
+# class a cycle timing, matching the firmware measurements
+PREP_S = 0.025                 # radio wake and configuration before tx
+RECEIVE_DELAY2_S = 2.0         # rx2 opens 2 s after the uplink ends
+RX_WINDOW_SYMBOLS = 8
+RX2_WINDOW_S = RX_WINDOW_SYMBOLS * phy_model.symbol_duration_s(12, 500.0)  # dr8: sf12, 500 khz
+
 
 def airtime_s(config):
     return phy_model.airtime_s(config, PAYLOAD_BYTES, PREAMBLE_SYMBOLS)
 
 
-def tx_energy_j(config):
-    return phy_model.tx_energy_j(config, PAYLOAD_BYTES, PREAMBLE_SYMBOLS)
+def cycle_extra_energy_j(config):
+    # one uplink cycle above the sleep baseline: tx, then the mcu busy from
+    # preparation through the end of the second receive window
+    tx = phy_model.tx_extra_energy_j(config, PAYLOAD_BYTES, PREAMBLE_SYMBOLS,
+                                      baseline_ma=phy_model.BOARD_SLEEP_MA)
+    awake_s = PREP_S + RECEIVE_DELAY2_S + RX2_WINDOW_S
+    awake = phy_model.state_energy_j(phy_model.BOARD_ACTIVE_MA - phy_model.BOARD_SLEEP_MA, awake_s)
+    return tx + awake
 
 
 def candidate_configs(us915=True):
@@ -41,11 +58,11 @@ def candidate_configs(us915=True):
 
 
 def choose_config(distance_m, configs):
-    # adr-like choice: lowest tx energy meeting the reliability target,
+    # adr-like choice: lowest cycle energy meeting the reliability target,
     # otherwise the most reliable option available
     reliable = [c for c in configs if phy_model.link_pdr(distance_m, c) >= RELIABILITY_TARGET]
     if reliable:
-        return min(reliable, key=tx_energy_j)
+        return min(reliable, key=cycle_extra_energy_j)
     return max(configs, key=lambda c: (phy_model.link_pdr(distance_m, c), -c.tx_dbm))
 
 
@@ -63,18 +80,24 @@ def aloha_success(configs, interval_s, channels=US915_UPLINK_CHANNELS):
 
 
 def simulate_star(distances, interval_s=600, us915=True):
-    """per-node results for one topology. distances[0] is the gateway row."""
+    """per-node results for one topology. distances[0] is the gateway row.
+
+    energy_mj is the cycle energy above sleep for one uplink. node_power_mw
+    is the average board power: sleep baseline plus one cycle per interval.
+    the gateway is mains powered and not counted.
+    """
     options = candidate_configs(us915)
     node_dist = distances[0, 1:]
     configs = [choose_config(d, options) for d in node_dist]
 
     link = np.array([phy_model.link_pdr(d, c) for d, c in zip(node_dist, configs)])
     pdr = link * aloha_success(configs, interval_s)
-    energy = np.array([tx_energy_j(c) for c in configs])
+    energy = np.array([cycle_extra_energy_j(c) for c in configs])
 
-    # gateway is mains powered, so only the end device tx energy counts
-    with np.errstate(divide='ignore'):
+    with np.errstate(divide='ignore', invalid='ignore'):
         energy_per_delivered = np.where(pdr > 0.01, energy / pdr, np.nan)
+
+    node_power_w = phy_model.baseline_power_w(phy_model.BOARD_SLEEP_MA) + energy / interval_s
 
     return {
         'distance_m': node_dist,
@@ -85,4 +108,5 @@ def simulate_star(distances, interval_s=600, us915=True):
         'energy_mj': 1000 * energy,
         'energy_per_delivered_mj': 1000 * energy_per_delivered,
         'tx_duty_cycle': np.array([airtime_s(c) for c in configs]) / interval_s,
+        'node_power_mw': 1000 * node_power_w,
     }

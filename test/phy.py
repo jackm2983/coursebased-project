@@ -1,4 +1,4 @@
-import math 
+import math
 import statistics
 from dataclasses import dataclass
 import numpy as np
@@ -6,25 +6,31 @@ import numpy as np
 # single lora radio
 @dataclass(frozen=True)
 class Phy:
-    sf:int          # spreading factor
-    bw_khz:float     # bandwdith
-    cr:int          # coding rate
-    tx_dbm:int      # transmit power
+    sf: int          # spreading factor
+    bw_khz: float    # bandwidth
+    cr: int          # coding rate
+    tx_dbm: int      # transmit power
 
 
-# --- energy model for the semtech sx1262
+# --- board-level energy model: lilygo esp32 + sx1262
+# measured with a keithley 2450 sourcing 3.8 v. each value is the mean board
+# current in that state, ripple included.
+# TODO: replace with the segment means from the csv files
 
-SUPPLY_VOLTAGE_V = 3.3
-SLEEP_CURRENT_MA = 0.0012   # table 3-5 of the sx1262 datasheet
-RX_CURRENT_MA = 10.1        # rx boosted mode
+SUPPLY_VOLTAGE_V = 3.8
 
-# table 3-6 of the sx1262 datasheet. only 14-22 are given on the datasheet,
-# so, the others have to be extrapolated
-# TODO: increase power after measuring the LilyGo Board
+BOARD_SLEEP_MA = 70.0      # radio asleep, mcu in light sleep (lorawan between uplinks)
+BOARD_IDLE_MA = 107.0      # radio asleep, mcu awake
+BOARD_STANDBY_MA = 114.0   # radio standby, mcu awake
+BOARD_LISTEN_MA = 121.0    # radio in continuous receive, mcu awake (mesh baseline)
+BOARD_ACTIVE_MA = 130.0    # mcu busy-waiting (lorawan waits and rx windows)
+
+# board current while transmitting, from the power sweep. the mcu was
+# busy-waiting during these, so values include it at the active level
 _TX_POWER_DBM = np.array([2, 5, 8, 11, 14, 17, 20, 22])
-_TX_CURRENT_MA = np.array([84.5, 84.8, 85.5, 86.7, 90, 95, 102, 118])
+_TX_CURRENT_MA = np.array([180, 195, 205, 205, 220, 260, 290, 315])
 
-#interpolate the powers for intermediate values
+# interpolate the powers for intermediate values
 def tx_current_ma(tx_dbm: float) -> float:
     return float(np.interp(tx_dbm, _TX_POWER_DBM, _TX_CURRENT_MA))
 
@@ -47,14 +53,27 @@ def airtime_s(phy: Phy, payload_bytes: int, preamble_symbols: int = 8,
     payload_symbols = 8 + max(math.ceil(numerator / (4 * (phy.sf - 2 * de))) * (phy.cr + 4), 0)
     return (preamble_symbols + 4.25 + payload_symbols) * ts
 
+# energy for holding the board at a current for a duration
+def state_energy_j(current_ma: float, duration_s: float) -> float:
+    return SUPPLY_VOLTAGE_V * current_ma / 1000.0 * duration_s
+
+# total board energy while one packet is on air
 def tx_energy_j(phy: Phy, payload_bytes: int, preamble_symbols: int = 8) -> float:
-    current_a = tx_current_ma(phy.tx_dbm) / 1000.0
-    return SUPPLY_VOLTAGE_V * current_a * airtime_s(phy, payload_bytes, preamble_symbols)
+    return state_energy_j(tx_current_ma(phy.tx_dbm), airtime_s(phy, payload_bytes, preamble_symbols))
 
+# board energy for one transmission above what the baseline state would draw anyway
+def tx_extra_energy_j(phy: Phy, payload_bytes: int, preamble_symbols: int = 8,
+                      baseline_ma: float = BOARD_LISTEN_MA) -> float:
+    extra_ma = tx_current_ma(phy.tx_dbm) - baseline_ma
+    return state_energy_j(extra_ma, airtime_s(phy, payload_bytes, preamble_symbols))
 
+# total board energy while receiving one packet. a listening board draws the
+# same current, so the extra over listening is close to zero
 def rx_energy_j(phy: Phy, payload_bytes: int, preamble_symbols: int = 8) -> float:
-    current_a = RX_CURRENT_MA / 1000.0
-    return SUPPLY_VOLTAGE_V * current_a * airtime_s(phy, payload_bytes, preamble_symbols)
+    return state_energy_j(BOARD_LISTEN_MA, airtime_s(phy, payload_bytes, preamble_symbols))
+
+def baseline_power_w(baseline_ma: float) -> float:
+    return SUPPLY_VOLTAGE_V * baseline_ma / 1000.0
 
 
 # --- link budget
@@ -63,8 +82,8 @@ FREQUENCY_MHZ = 915.0
 PATH_LOSS_AT_REFERENCE_DB = 127.41
 # FREE_SPACE_PATH_LOSS_1M_DB = 31.7 # friis equation at 915 mhz: 20*log10(4*pi*d/lambda), lamda = f/c, d=1
 PATH_LOSS_EXPONENT = 2.08    # log distance model, parameter from FAST
-SHADOW_SIGMA_DB =  3.57     # shadow fading standard deviation
-# "Both nodes are placed in diﬀerent rooms on diﬀerent ﬂoorsof an office building. The distance between the nodes isapproximately 40 m"
+SHADOW_SIGMA_DB = 3.57       # shadow fading standard deviation
+# "Both nodes are placed in different rooms on different floors of an office building. The distance between the nodes is approximately 40 m"
 # from Bors et al
 REFERENCE_DISTANCE_M = 40.0
 # REFERENCE_DISTANCE_M = 0 if doing the FSPL formula
@@ -111,11 +130,10 @@ def draw_link_success(distance_m: float, phy: Phy, rng: np.random.Generator,
     return margin > 0.0
 
 
-
 # --- maximum range calculation
 
-# do the inverse of the normal distrubution calculation 
-def max_range_m(phy: Phy, reliability_target: float = 0.90, 
+# do the inverse of the normal distrubution calculation
+def max_range_m(phy: Phy, reliability_target: float = 0.90,
                 sigma_db: float = SHADOW_SIGMA_DB) -> float:
     required_margin_db = statistics.NormalDist().inv_cdf(reliability_target) * sigma_db
     allowed_path_loss_db = (phy.tx_dbm - sensitivity_dbm(phy.sf, phy.bw_khz)

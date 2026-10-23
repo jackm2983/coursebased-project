@@ -1,4 +1,4 @@
-"""monte carlo runs of meshtastic managed flooding and basic flooding."""
+"""monte carlo comparison of basic flooding, managed flooding, and airtime-aware forwarding."""
 
 from pathlib import Path
 
@@ -6,7 +6,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from meshtastic import margin_matrix_db, simulate_flood, simulate_mesh
+from meshtastic import gateway_cost, margin_matrix_db, packet_timing, simulate_flood, simulate_mesh
 from topology import pairwise_distances_m, random_topology
 
 AREA_RADIUS_M = 1_500
@@ -16,8 +16,8 @@ REPEATS = 5
 INTERVAL_S = 600
 OUT = Path(__file__).parent / 'results_flood'
 
-VARIANTS = {'Managed flooding': True, 'Basic flooding': False}
-COLORS = {'Managed flooding': '#009e73', 'Basic flooding': '#cc79a7'}
+VARIANTS = {'Basic flooding': 'basic', 'Managed flooding': 'managed', 'Airtime-aware': 'airtime'}
+COLORS = {'Basic flooding': '#cc79a7', 'Managed flooding': '#009e73', 'Airtime-aware': '#e69f00'}
 
 
 def run():
@@ -26,8 +26,8 @@ def run():
     for node_count in NODE_COUNTS:
         for trial in range(TRIALS):
             distances = pairwise_distances_m(random_topology(node_count, AREA_RADIUS_M, rng))
-            for name, managed in VARIANTS.items():
-                result = simulate_mesh(distances, rng, INTERVAL_S, managed, REPEATS)
+            for name, policy in VARIANTS.items():
+                result = simulate_mesh(distances, rng, INTERVAL_S, policy, REPEATS)
                 rows.append(pd.DataFrame(result).assign(node_count=node_count, trial=trial, variant=name))
         print(f'{node_count} nodes done')
     return pd.concat(rows, ignore_index=True)
@@ -39,11 +39,12 @@ def plot_flood_example(out_path):
     positions = random_topology(60, AREA_RADIUS_M, rng)
     distances = pairwise_distances_m(positions)
     margins = margin_matrix_db(distances)
+    cost = gateway_cost(margins, packet_timing('airtime')[0])
     source = int(np.argmax(distances[0, 1:])) + 1
 
-    fig, axes = plt.subplots(1, 2, figsize=(13, 6))
-    for ax, (name, managed) in zip(axes, VARIANTS.items()):
-        flood = simulate_flood(source, margins, np.random.default_rng(7), managed)
+    fig, axes = plt.subplots(1, 3, figsize=(19, 6))
+    for ax, (name, policy) in zip(axes, VARIANTS.items()):
+        flood = simulate_flood(source, margins, np.random.default_rng(7), policy, cost)
         relayed = flood['tx_count'] > 0
         relayed[source] = False
         km = positions / 1000
@@ -74,7 +75,7 @@ def plot_vs_distance(df, out_path):
     axes[0].set(xlabel='Distance from gateway (km)', ylabel='Packet delivery ratio', ylim=(0, 1.05),
                 title='Delivery vs distance')
     axes[1].set(xlabel='Distance from gateway (km)', ylabel='Energy per delivered packet (mJ)',
-                yscale='log', title='Energy per delivered packet\n(total energy / total delivered)')
+                yscale='log', title='TX energy above listening per delivered packet\n(total energy / total delivered)')
     for ax in axes:
         ax.grid(alpha=.3, which='both')
         ax.legend()
@@ -86,13 +87,15 @@ def plot_vs_distance(df, out_path):
 def plot_vs_node_count(df, out_path):
     per_trial = df.groupby(['variant', 'node_count', 'trial']).agg(
         pdr=('pdr', 'mean'), energy=('energy_mj', 'sum'), delivered=('pdr', 'sum'),
-        transmissions=('transmissions', 'mean')).reset_index()
+        transmissions=('transmissions', 'mean'), airtime=('airtime_s', 'mean'),
+        power=('node_power_mw', 'mean')).reset_index()
     per_trial['energy_per_delivered'] = per_trial.energy / per_trial.delivered
 
-    fig, axes = plt.subplots(1, 3, figsize=(16, 4.6))
+    fig, axes = plt.subplots(1, 4, figsize=(21, 4.6))
     panels = (('pdr', 'Network packet delivery ratio', 'linear'),
-              ('energy_per_delivered', 'Energy per delivered packet (mJ)', 'log'),
-              ('transmissions', 'Transmissions per generated packet', 'log'))
+              ('energy_per_delivered', 'TX energy per delivered packet (mJ)', 'log'),
+              ('airtime', 'Airtime per generated packet (s)', 'log'),
+              ('power', 'Mean node board power (mW)', 'linear'))
     for ax, (col, ylabel, yscale) in zip(axes, panels):
         for name, g in per_trial.groupby('variant'):
             stats = g.groupby('node_count')[col]
@@ -117,6 +120,7 @@ if __name__ == '__main__':
     plot_vs_distance(df, OUT / 'flood_vs_distance.png')
     plot_vs_node_count(df, OUT / 'flood_vs_node_count.png')
     summary = df.groupby(['variant', 'node_count']).agg(
-        pdr=('pdr', 'mean'), transmissions=('transmissions', 'mean'), hops=('hops', 'mean'))
+        pdr=('pdr', 'mean'), transmissions=('transmissions', 'mean'),
+        airtime_s=('airtime_s', 'mean'), hops=('hops', 'mean'), node_power_mw=('node_power_mw', 'mean'))
     print(summary.round(3).to_string())
     print(f'saved plots to {OUT}')
