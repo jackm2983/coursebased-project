@@ -40,10 +40,8 @@ def plot_energy_model(out_path):
 
     axes[1, 0].plot(TX_POWERS_DBM, [phy_model.tx_current_ma(p) for p in TX_POWERS_DBM],
                     marker='o', color='#d55e00', label='Transmitting')
-    for label, level, color in STATE_LEVELS:
-        axes[1, 0].axhline(level, color=color, ls='--', lw=1.2, label=label)
     axes[1, 0].set(xlabel='Configured TX power (dBm)', ylabel='Board current (mA)', ylim=(0, None),
-                   title=f'Measured board current by state ({phy_model.SUPPLY_VOLTAGE_V:g} V)')
+                   title=f'Measured board current while transmitting ({phy_model.SUPPLY_VOLTAGE_V:g} V)')
 
     for power in (2, 8, 14, 17, 20, 22):
         energy_mj = [1000 * phy_model.tx_extra_energy_j(Phy(sf, 125.0, 1, power), PAYLOAD_BYTES, PREAMBLE_SYMBOLS)

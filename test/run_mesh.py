@@ -1,4 +1,5 @@
-"""monte carlo comparison of basic flooding, managed flooding, and airtime-aware forwarding."""
+"""monte carlo comparison of basic flooding, managed flooding, and airtime-aware forwarding
+with and without the gateway ack."""
 
 from pathlib import Path
 
@@ -6,7 +7,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from meshtastic import gateway_cost, margin_matrix_db, packet_timing, simulate_flood, simulate_mesh
+from mesh import gateway_cost, margin_matrix_db, packet_timing, simulate_flood, simulate_mesh
 from topology import pairwise_distances_m, random_topology
 
 AREA_RADIUS_M = 1_500
@@ -14,10 +15,21 @@ NODE_COUNTS = (10, 30, 60, 100)
 TRIALS = 20
 REPEATS = 5
 INTERVAL_S = 600
-OUT = Path(__file__).parent / 'results_flood'
+OUT = Path(__file__).parent / 'results_mesh'
 
-VARIANTS = {'Basic flooding': 'basic', 'Managed flooding': 'managed', 'Airtime-aware': 'airtime'}
-COLORS = {'Basic flooding': '#cc79a7', 'Managed flooding': '#009e73', 'Airtime-aware': '#e69f00'}
+# name -> (policy, extra simulate options)
+VARIANTS = {
+    'Basic flooding': ('basic', {}),
+    'Managed flooding': ('managed', {}),
+    'Airtime-aware': ('airtime', {}),
+    'Airtime-aware + ACK': ('airtime', {'ack': True}),
+}
+COLORS = {
+    'Basic flooding': '#cc79a7',
+    'Managed flooding': '#009e73',
+    'Airtime-aware': '#e69f00',
+    'Airtime-aware + ACK': '#d55e00',
+}
 
 
 def run():
@@ -26,8 +38,8 @@ def run():
     for node_count in NODE_COUNTS:
         for trial in range(TRIALS):
             distances = pairwise_distances_m(random_topology(node_count, AREA_RADIUS_M, rng))
-            for name, policy in VARIANTS.items():
-                result = simulate_mesh(distances, rng, INTERVAL_S, policy, REPEATS)
+            for name, (policy, opts) in VARIANTS.items():
+                result = simulate_mesh(distances, rng, INTERVAL_S, policy, REPEATS, **opts)
                 rows.append(pd.DataFrame(result).assign(node_count=node_count, trial=trial, variant=name))
         print(f'{node_count} nodes done')
     return pd.concat(rows, ignore_index=True)
@@ -42,9 +54,9 @@ def plot_flood_example(out_path):
     cost = gateway_cost(margins, packet_timing('airtime')[0])
     source = int(np.argmax(distances[0, 1:])) + 1
 
-    fig, axes = plt.subplots(1, 3, figsize=(19, 6))
-    for ax, (name, policy) in zip(axes, VARIANTS.items()):
-        flood = simulate_flood(source, margins, np.random.default_rng(7), policy, cost)
+    fig, axes = plt.subplots(1, len(VARIANTS), figsize=(6.3 * len(VARIANTS), 6))
+    for ax, (name, (policy, opts)) in zip(axes, VARIANTS.items()):
+        flood = simulate_flood(source, margins, np.random.default_rng(7), policy, cost, **opts)
         relayed = flood['tx_count'] > 0
         relayed[source] = False
         km = positions / 1000
@@ -53,13 +65,14 @@ def plot_flood_example(out_path):
         ax.scatter(*km[source], marker='s', color='tab:blue', s=90, label='Source')
         ax.scatter(0, 0, marker='*', s=250, color='tab:red', zorder=3, label='Gateway')
         ax.add_patch(plt.Circle((0, 0), AREA_RADIUS_M / 1000, fill=False, ls='--', color='0.5'))
-        status = f"delivered in {flood['hops']} hops" if flood['delivered'] else 'not delivered'
-        ax.set(aspect='equal', xlabel='East-west (km)', ylabel='North-south (km)',
-               title=f"{name}: {int(flood['tx_count'].sum())} transmissions, {status}")
+        title = f"{name}: {int(flood['tx_count'].sum())} transmissions"
+        if flood['acks']:
+            title += f" + {flood['acks']} ack"
+        ax.set(aspect='equal', xlabel='East-west (km)', ylabel='North-south (km)', title=title)
         ax.grid(alpha=.3)
         ax.legend(fontsize=8, loc='upper right')
     fig.tight_layout()
-    fig.savefig(out_path, dpi=180)
+    fig.savefig(out_path, dpi=180, bbox_inches='tight', pad_inches=0.2)
     plt.close(fig)
 
 
@@ -106,6 +119,9 @@ def plot_vs_node_count(df, out_path):
         ax.grid(alpha=.3, which='both')
     axes[0].set_ylim(0, 1.05)
     axes[0].legend()
+    axes[1].legend(fontsize=8, loc='upper left')
+    axes[2].legend(fontsize=8, loc='upper left')
+    axes[3].legend(fontsize=8, loc='upper left')
     fig.suptitle('Median over Monte Carlo trials, shaded band = IQR', fontsize=10)
     fig.tight_layout()
     fig.savefig(out_path, dpi=180)

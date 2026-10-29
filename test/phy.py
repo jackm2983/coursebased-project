@@ -14,14 +14,13 @@ class Phy:
 
 # --- board-level energy model: lilygo esp32 + sx1262
 # measured with a keithley 2450 sourcing 3.8 v. each value is the mean board
-# current in that state, ripple included.
-# TODO: replace with the segment means from the csv files
+
 
 SUPPLY_VOLTAGE_V = 3.8
 
 BOARD_SLEEP_MA = 70.0      # radio asleep, mcu in light sleep (lorawan between uplinks)
-BOARD_IDLE_MA = 107.0      # radio asleep, mcu awake
-BOARD_STANDBY_MA = 114.0   # radio standby, mcu awake
+BOARD_IDLE_MA = 107.0      # NOT USED. radio asleep, mcu awake
+BOARD_STANDBY_MA = 114.0   # NOT USED. radio standby, mcu awake
 BOARD_LISTEN_MA = 121.0    # radio in continuous receive, mcu awake (mesh baseline)
 BOARD_ACTIVE_MA = 130.0    # mcu busy-waiting (lorawan waits and rx windows)
 

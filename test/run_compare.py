@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 from lorawan import simulate_star
-from meshtastic import margin_matrix_db, simulate_mesh
+from mesh import margin_matrix_db, simulate_mesh
 from topology import pairwise_distances_m, random_topology
 
 AREA_RADIUS_M = 1_500
@@ -24,6 +24,9 @@ INTERVAL_S = 600
 BEACON_INTERVAL_S = 3600
 OUT = Path(__file__).parent / 'results_compare'
 
+# STRATEGIES = ('LoRaWAN US915', 'Star, any SF', 'Managed flooding', 'Airtime-aware', 'Airtime-aware + ACK')
+# COLORS = {'LoRaWAN US915': '#0072b2', 'Star, any SF': '#56b4e9',
+#           'Managed flooding': '#009e73', 'Airtime-aware': '#e69f00', 'Airtime-aware + ACK': "#A03F53"}
 STRATEGIES = ('LoRaWAN US915', 'Star, any SF', 'Managed flooding', 'Airtime-aware')
 COLORS = {'LoRaWAN US915': '#0072b2', 'Star, any SF': '#56b4e9',
           'Managed flooding': '#009e73', 'Airtime-aware': '#e69f00'}
@@ -42,6 +45,8 @@ def run():
                 'Managed flooding': simulate_mesh(distances, rng, INTERVAL_S, 'managed', REPEATS, margins),
                 'Airtime-aware': simulate_mesh(distances, rng, INTERVAL_S, 'airtime', REPEATS, margins,
                                                beacon_interval_s=BEACON_INTERVAL_S),
+                #'Airtime-aware + ACK': simulate_mesh(distances, rng, INTERVAL_S, 'airtime', REPEATS, margins,
+                #                     beacon_interval_s=BEACON_INTERVAL_S, ack=True),
             }
             for name, r in results.items():
                 rows.append({
@@ -71,10 +76,10 @@ def plot(df, out_path):
                 ax.plot(busiest.index, busiest, ls=':', color=COLORS[name])
         ax.set(xlabel='Nodes in the same area', ylabel=ylabel, yscale=yscale)
         ax.grid(alpha=.3, which='both')
+        ax.legend(fontsize=8)
     axes[0].set_ylim(0, 1.05)
     axes[2].set_ylim(0, None)
     axes[2].set_title('Solid = median node, dotted = busiest node', fontsize=9)
-    axes[0].legend(fontsize=8)
     fig.suptitle(f'Same topologies, {INTERVAL_S // 60} min reporting, board-level energy at 3.8 V '
                  f'(median over trials, shaded band = IQR)', fontsize=10)
     fig.tight_layout()
