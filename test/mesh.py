@@ -209,7 +209,8 @@ def simulate_flood(source, margins, rng, policy='managed', cost=None, hop_limit=
 
 
 def simulate_mesh(distances, rng, interval_s=600, policy='managed', repeats=5,
-                  margins=None, cost=None, ack=False, beacon_interval_s=None):
+                  margins=None, cost=None, ack=False, beacon_interval_s=None, collisions=False,
+                  success=None, csma=False):
     """per-node results for one topology.
 
     energy_mj is the transmission energy above listening, summed over every node that transmitted a packet.
@@ -238,10 +239,24 @@ def simulate_mesh(distances, rng, interval_s=600, policy='managed', repeats=5,
         beacon_energy_per_report = n * beacon_extra / rounds_per_beacon / (n - 1)
         beacon_airtime_per_report = n * beacon_airtime / rounds_per_beacon / (n - 1)
 
-
+    # aloha per receiver, with csma only nodes hidden from the sender interfere
+    if collisions:
+        links = link_pdr_matrix(margins)
+        interferers = 1 - links if csma else np.ones((n, n))
+        np.fill_diagonal(interferers, 0)
+        duty = np.zeros(n)
+        duty[1:] = simulate_mesh(distances, rng, interval_s, policy, repeats, margins, cost, ack,
+                                 beacon_interval_s)['tx_duty_cycle']
+        for _ in range(5):
+            trial_success = np.exp(-2 * (interferers @ (duty[:, None] * links)))
+            new_duty = simulate_mesh(distances, rng, interval_s, policy, repeats, margins, cost, ack,
+                                     beacon_interval_s, success=trial_success)['tx_duty_cycle']
+            # damped update, flooding oscillates otherwise
+            duty[1:] = 0.5 * duty[1:] + 0.5 * new_duty
+        success = np.exp(-2 * (interferers @ (duty[:, None] * links)))
 
     for source in range(1, n):
-        floods = [simulate_flood(source, margins, rng, policy, cost, ack=ack) for _ in range(repeats)]
+        floods = [simulate_flood(source, margins, rng, policy, cost, success=success, ack=ack) for _ in range(repeats)]
         tx = np.mean([f['tx_count'] for f in floods], axis=0)
         acks = np.mean([f['acks'] for f in floods])
         node_tx += tx
@@ -275,4 +290,5 @@ def simulate_mesh(distances, rng, interval_s=600, policy='managed', repeats=5,
         'airtime_s': np.array(channel_airtime),
         'tx_duty_cycle': node_tx[1:] * airtime / interval_s,
         'node_power_mw': 1000 * node_power_w,
+        'channel_load': (n - 1) * np.mean(channel_airtime) / interval_s,
     }

@@ -14,7 +14,10 @@ NODE_COUNTS = (10, 30, 60, 100)
 TRIALS = 20
 REPEATS = 5
 INTERVAL_S = 600
-OUT = Path(__file__).parent / 'results_mesh'
+OUT = Path(__file__).parent / 'results_mesh_csma&collisions'
+
+COLLISIONS = True
+CSMA = True
 
 VARIANTS = {
     'Basic flooding': ('basic', {}),
@@ -38,7 +41,8 @@ def run():
             distances = pairwise_distances_m(random_topology(node_count, AREA_RADIUS_M, rng))
             for name, (policy, opts) in VARIANTS.items():
                 beacon_s = BEACON_INTERVAL_S if policy == 'airtime' else None
-                result = simulate_mesh(distances, rng, INTERVAL_S, policy, REPEATS, beacon_interval_s=beacon_s, **opts)
+                result = simulate_mesh(distances, rng, INTERVAL_S, policy, REPEATS, 
+                                       beacon_interval_s=beacon_s, collisions=COLLISIONS, csma=CSMA, **opts)
                 rows.append(pd.DataFrame(result).assign(node_count=node_count, trial=trial, variant=name))
         print(f'{node_count} nodes done')
     return pd.concat(rows, ignore_index=True)
