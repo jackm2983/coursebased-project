@@ -47,7 +47,7 @@ def beacon_timing():
 
 # long_fast preset at max power, hop limit 3 (up to 3 relays)
 LONG_FAST = Phy(sf=11, bw_khz=250.0, cr=1, tx_dbm=22)
-# SHORT_TURBO = Phy(sf=7, bw_khz=500.0, cr=1, tx_dbm=22) , not used yet
+# LONG_FAST = Phy(sf=7, bw_khz=500.0, cr=1, tx_dbm=22) # SHORT_TURBO , not used yet
 
 HOP_LIMIT = 3
 MIN_LINK_PDR = 0.10  # links weaker than this are ignored when computing gateway cost

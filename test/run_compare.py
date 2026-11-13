@@ -15,7 +15,7 @@ from topology import pairwise_distances_m, random_topology
 AREA_RADIUS_M = 1_500
 NODE_COUNTS = (10, 30, 60, 100)
 TRIALS = 20
-REPEATS = 5
+REPEATS = 10
 INTERVAL_S = 600
 OUT = Path(__file__).parent / 'results_compare'
 
