@@ -1,10 +1,6 @@
-"""lorawan star vs managed flooding vs airtime-aware forwarding on the same topologies.
+"""Lorawan star vs managed flooding vs airtime-aware forwarding on the same networks.
 
-per-packet energy counts only the energy above each node's own baseline,
-which differs by protocol (sleep for the star, listening for the mesh).
-node average power includes the baseline, so it is the fair comparison
-between star and mesh.
-"""
+Per-packet energy (not including baseline power) and node average power (including baseline power)."""
 
 from pathlib import Path
 
@@ -21,7 +17,6 @@ NODE_COUNTS = (10, 30, 60, 100)
 TRIALS = 20
 REPEATS = 5
 INTERVAL_S = 600
-BEACON_INTERVAL_S = 3600
 OUT = Path(__file__).parent / 'results_compare'
 
 # STRATEGIES = ('LoRaWAN US915', 'Star, any SF', 'Managed flooding', 'Airtime-aware', 'Airtime-aware + ACK')
@@ -43,10 +38,7 @@ def run():
                 'LoRaWAN US915': simulate_star(distances, INTERVAL_S, us915=True),
                 'Star, any SF': simulate_star(distances, INTERVAL_S, us915=False),
                 'Managed flooding': simulate_mesh(distances, rng, INTERVAL_S, 'managed', REPEATS, margins),
-                'Airtime-aware': simulate_mesh(distances, rng, INTERVAL_S, 'airtime', REPEATS, margins,
-                                               beacon_interval_s=BEACON_INTERVAL_S),
-                #'Airtime-aware + ACK': simulate_mesh(distances, rng, INTERVAL_S, 'airtime', REPEATS, margins,
-                #                     beacon_interval_s=BEACON_INTERVAL_S, ack=True),
+                'Airtime-aware': simulate_mesh(distances, rng, INTERVAL_S, 'airtime', REPEATS, margins),
             }
             for name, r in results.items():
                 rows.append({

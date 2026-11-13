@@ -12,8 +12,8 @@ class Phy:
     tx_dbm: int      # transmit power
 
 
-# --- board-level energy model: lilygo esp32 + sx1262
-# measured with a keithley 2450 sourcing 3.8 v. each value is the mean board
+# --- board-level energy model with lilygo esp32 and sx1262
+# measured with a keithley 2450 sourcing 3.8 v
 
 
 SUPPLY_VOLTAGE_V = 3.8
@@ -21,7 +21,7 @@ SUPPLY_VOLTAGE_V = 3.8
 BOARD_SLEEP_MA = 70.0      # radio asleep, mcu in light sleep (lorawan between uplinks)
 BOARD_IDLE_MA = 107.0      # NOT USED. radio asleep, mcu awake
 BOARD_STANDBY_MA = 114.0   # NOT USED. radio standby, mcu awake
-BOARD_LISTEN_MA = 121.0    # radio in continuous receive, mcu awake (mesh baseline)
+BOARD_LISTEN_MA = 121.0    # radio in continuous receive, mcu awake (mesh waits)
 BOARD_ACTIVE_MA = 130.0    # mcu busy-waiting (lorawan waits and rx windows)
 
 # board current while transmitting, from the power sweep. the mcu was
@@ -93,7 +93,7 @@ NOISE_FIGURE_DB = 6.0  # sx1262 rx noise figure, sx1262 datasheet
 
 # coding rate trades airtime for a small amount of extra forward error
 # correction margin. this abstracts that benefit as extra link margin
-# rather than modeling bit errors directly, an approximation.
+# rather than modeling bit errors directly as an approximation.
 CODING_GAIN_DB = {1: 0.0, 2: 0.8, 3: 1.6, 4: 2.4}
 
 # include thermal noise of the reciever, noise figure, and required SNR

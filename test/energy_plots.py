@@ -1,4 +1,4 @@
-"""energy model plots from phy.py, board level."""
+"""Energy model plots for an indivual radio from phy.py"""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def plot_energy_model(out_path):
 
     axes[1, 0].plot(TX_POWERS_DBM, [phy_model.tx_current_ma(p) for p in TX_POWERS_DBM],
                     marker='o', color='#d55e00', label='Transmitting')
-    axes[1, 0].set(xlabel='Configured TX power (dBm)', ylabel='Board current (mA)', ylim=(0, None),
+    axes[1, 0].set(xlabel='Configured TX power (dBm)', ylabel='Board current (mA)', ylim=(150, 350), 
                    title=f'Measured board current while transmitting ({phy_model.SUPPLY_VOLTAGE_V:g} V)')
 
     for power in (2, 8, 14, 17, 20, 22):

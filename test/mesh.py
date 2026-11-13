@@ -1,23 +1,20 @@
-"""mesh forwarding policies over a meshtastic-style network.
+"""Mesh forwarding policies comparison.
 
-basic    every node relays every new packet once
-managed  meshtastic managed flooding: weak-snr receivers relay first, and a
-         waiting node cancels if it hears another relay of the same packet
-airtime  airtime-aware forwarding: only nodes closer to the gateway (in
+Basic flooding: Every node relays every new packet once.
+Meshtastic Managed Flooding:  weak-snr receivers relay first (for more distance) 
+        and a waiting node cancels if it hears another relay of the same packet.
+Airtime-aware forwarding: only nodes closer to the gateway (in
          expected airtime) relay, most progress first, and a waiting node
-         cancels if it hears a relay at least as close as itself. if no
-         closer node hears a relay, the nodes that did hear it relay instead
+         cancels if it hears a relay at least as close as itself. If no
+         closer node hears a relay, the nodes that did hear it relay instead.
+         With gateway ack, the gateway answers the first copy it decodes with one short ack.
+         Waiting relays that hear it cancel. the ack is never relayed. 
 
-airtime option
-ack      the gateway answers the first copy it decodes with one short ack.
-         waiting relays that hear it cancel. the ack is never relayed
+All three use the same preset, packet, power, and hop limit.
 
-all three use the same preset, packet, power, and hop limit.
-
-energy is board level. every mesh node listens continuously, so its
-baseline is the listening current. each transmission costs the extra above
-listening. receiving costs nothing extra, since the board draws the same
-current whether or not a packet is arriving.
+Every mesh node listens continuously. Each transmission costs extra above
+listening. Receiving costs nothing extra, because listening and receiving
+have the same power draw.
 """
 
 import heapq
@@ -30,21 +27,27 @@ from phy import Phy
 
 POLICIES = ('basic', 'managed', 'airtime')
 
-# meshtastic packet: 16-byte header, ~4 bytes of protobuf, then the app payload
+# meshtastic packet: 16-byte header, 4 bytes of protobuf, then the app payload
 APP_PAYLOAD_BYTES = 10
 HEADER_BYTES = 16
 PROTOBUF_BYTES = 4
 PAYLOAD_BYTES = HEADER_BYTES + PROTOBUF_BYTES + APP_PAYLOAD_BYTES
 COST_FIELD_BYTES = 1                               # airtime policy carries the relay's cost
-BEACON_BYTES = HEADER_BYTES + PROTOBUF_BYTES + 2   # gateway beacon with a 2-byte cost
 ACK_BYTES = HEADER_BYTES + 1                       # header plus an ack type byte
 PREAMBLE_SYMBOLS = 16
 
+
+BEACON_BYTES = HEADER_BYTES + COST_FIELD_BYTES
+BEACON_INTERVAL_S = 3600
+def beacon_timing():
+    return (phy_model.airtime_s(LONG_FAST, BEACON_BYTES, PREAMBLE_SYMBOLS),
+            phy_model.tx_extra_energy_j(LONG_FAST, BEACON_BYTES, PREAMBLE_SYMBOLS))
+
+
+
 # long_fast preset at max power, hop limit 3 (up to 3 relays)
 LONG_FAST = Phy(sf=11, bw_khz=250.0, cr=1, tx_dbm=22)
-
-# SHORT_TURBO = Phy(sf=7, bw_khz=500.0, cr=1, tx_dbm=22)
-
+# SHORT_TURBO = Phy(sf=7, bw_khz=500.0, cr=1, tx_dbm=22) , not used yet
 
 HOP_LIMIT = 3
 MIN_LINK_PDR = 0.10  # links weaker than this are ignored when computing gateway cost
@@ -55,23 +58,14 @@ def payload_bytes(policy):
 
 
 def packet_timing(policy):
-    """(airtime_s, tx_extra_energy_j) for one packet under this policy."""
     size = payload_bytes(policy)
     return (phy_model.airtime_s(LONG_FAST, size, PREAMBLE_SYMBOLS),
             phy_model.tx_extra_energy_j(LONG_FAST, size, PREAMBLE_SYMBOLS))
 
 
-def beacon_timing():
-    """(airtime_s, tx_extra_energy_j) for one gateway beacon."""
-    return (phy_model.airtime_s(LONG_FAST, BEACON_BYTES, PREAMBLE_SYMBOLS),
-            phy_model.tx_extra_energy_j(LONG_FAST, BEACON_BYTES, PREAMBLE_SYMBOLS))
-
-
 def ack_timing():
-    """(airtime_s, tx_extra_energy_j) for one gateway ack."""
     return (phy_model.airtime_s(LONG_FAST, ACK_BYTES, PREAMBLE_SYMBOLS),
             phy_model.tx_extra_energy_j(LONG_FAST, ACK_BYTES, PREAMBLE_SYMBOLS))
-
 
 def margin_matrix_db(distances, config=LONG_FAST):
     # mean link margin for every node pair, before shadow fading
@@ -99,8 +93,6 @@ def gateway_cost(margins, airtime_s):
 
     link cost is airtime / link pdr, the expected airtime to get one packet
     across. a node's cost is the cheapest sum over any path to the gateway.
-    this is the value a gateway beacon flood converges to, computed directly.
-    nodes with no usable path get infinity.
     """
     n = margins.shape[0]
     pdr = link_pdr_matrix(margins)
@@ -121,49 +113,15 @@ def gateway_cost(margins, airtime_s):
     return cost
 
 
-def beacon_round(margins, rng, airtime_s):
-    """one gateway beacon flood that teaches every node its cost to the gateway.
-
-    the gateway beacons cost 0. a node that hears a beacon estimates the link
-    from its snr (the mean link pdr here) and keeps the cheapest cost it has
-    heard. nodes beacon once, in order of cost, the way a cost-scaled wait
-    would order them. every link gets a fresh fading draw, so nodes only
-    learn from beacons they actually decode. returns the learned cost and
-    per-node transmissions for this round.
-    """
-    n = margins.shape[0]
-    pdr = link_pdr_matrix(margins)
-    cost = np.full(n, np.inf)
-    cost[0] = 0.0
-    sent = np.zeros(n, dtype=bool)
-    tx = np.zeros(n)
-    heap = [(0.0, 0)]
-    while heap:
-        c, node = heapq.heappop(heap)
-        if sent[node] or c > cost[node]:
-            continue
-        sent[node] = True
-        tx[node] += 1
-        heard = margins[node] + rng.normal(0.0, phy_model.SHADOW_SIGMA_DB, n) > 0
-        heard[node] = False
-        for other in np.flatnonzero(heard & ~sent & (pdr[node] >= MIN_LINK_PDR)):
-            candidate = c + airtime_s / pdr[node, other]
-            if candidate < cost[other]:
-                cost[other] = candidate
-                heapq.heappush(heap, (candidate, other))
-    return cost, tx
-
-
 def simulate_flood(source, margins, rng, policy='managed', cost=None, hop_limit=HOP_LIMIT,
                    success=None, ack=False):
-    """one packet from `source` toward the gateway (node 0) under `policy`.
+    """one packet from source toward the gateway.
 
     the packet spreads one hop level at a time. within a level, waiting nodes
     transmit in policy order. a node waiting in this level, or queued for the
     next one, cancels when it hears a relay that makes its own redundant.
     with ack, the gateway answers the first copy it decodes with one ack, and
     waiting nodes that hear it cancel and treat the packet as seen.
-    success[a, b] is an optional collision-survival probability (channel.py).
     """
     if policy == 'airtime' and cost is None:
         raise ValueError('airtime policy needs gateway cost')
@@ -193,7 +151,7 @@ def simulate_flood(source, margins, rng, policy='managed', cost=None, hop_limit=
             pending[sender] = False
             tx_count[sender] += 1
 
-            # fresh shadow fading draw for every link this transmission reaches
+            # new shadow fading for every link this transmission reaches
             margin = margins[sender] + rng.normal(0.0, phy_model.SHADOW_SIGMA_DB, n)
             heard = margin > 0
             heard[sender] = False
@@ -224,10 +182,10 @@ def simulate_flood(source, margins, rng, policy='managed', cost=None, hop_limit=
                 key[eligible] = cost[eligible]          # most progress first
             else:
                 eligible = new
-                key[eligible] = margin[eligible]        # weakest snr first (basic ignores order)
+                key[eligible] = margin[eligible]        # weakest snr first
             queued |= eligible
 
-            # one gateway ack per packet, heard with its own fading draw, never relayed
+            # one gateway ack per packet
             if ack and delivered_now:
                 ack_heard = margins[0] + rng.normal(0.0, phy_model.SHADOW_SIGMA_DB, n) > 0
                 ack_heard[0] = False
@@ -251,27 +209,36 @@ def simulate_flood(source, margins, rng, policy='managed', cost=None, hop_limit=
 
 
 def simulate_mesh(distances, rng, interval_s=600, policy='managed', repeats=5,
-                  margins=None, cost=None, beacon_interval_s=3600, ack=False):
-    """per-node results for one topology, same layout as lorawan.simulate_star.
+                  margins=None, cost=None, ack=False, beacon_interval_s=None):
+    """per-node results for one topology.
 
-    every node sends `repeats` packets. energy_mj is the transmission energy
-    above listening, summed over every node that transmitted a packet.
+    energy_mj is the transmission energy above listening, summed over every node that transmitted a packet.
     airtime_s is the channel airtime per packet, including gateway acks.
     node_power_mw is each node's average board power: listening plus its own
-    transmissions and relays, plus one gateway beacon per beacon interval
-    for the airtime policy. gateway ack energy is not charged to any node.
-    if no cost is given, the airtime policy uses the converged cost from
-    gateway_cost.
+    transmissions and relays. gateway ack power not counted.
     """
     if margins is None:
         margins = margin_matrix_db(distances)
     airtime, tx_extra = packet_timing(policy)
-    ack_airtime = ack_timing()[0]
+    ack_airtime, ack_extra = ack_timing()
     if policy == 'airtime' and cost is None:
         cost = gateway_cost(margins, airtime)
     n = distances.shape[0]
     node_tx = np.zeros(n)
     pdr, energy, hops, transmissions, channel_airtime = [], [], [], [], []
+
+
+    beacon_w = 0.0
+    beacon_energy_per_report = 0.0
+    beacon_airtime_per_report = 0.0
+    if beacon_interval_s:
+        beacon_airtime, beacon_extra = beacon_timing()
+        beacon_w = beacon_extra / beacon_interval_s
+        rounds_per_beacon = beacon_interval_s / interval_s
+        beacon_energy_per_report = n * beacon_extra / rounds_per_beacon / (n - 1)
+        beacon_airtime_per_report = n * beacon_airtime / rounds_per_beacon / (n - 1)
+
+
 
     for source in range(1, n):
         floods = [simulate_flood(source, margins, rng, policy, cost, ack=ack) for _ in range(repeats)]
@@ -280,10 +247,12 @@ def simulate_mesh(distances, rng, interval_s=600, policy='managed', repeats=5,
         node_tx += tx
         delivered_hops = [f['hops'] for f in floods if f['delivered']]
         pdr.append(np.mean([f['delivered'] for f in floods]))
-        energy.append(tx.sum() * tx_extra)
+        # energy.append(tx.sum() * tx_extra)
+        energy.append(tx.sum() * tx_extra + acks * ack_extra + beacon_energy_per_report)
         hops.append(np.mean(delivered_hops) if delivered_hops else np.nan)
         transmissions.append(tx.sum())
-        channel_airtime.append(tx.sum() * airtime + acks * ack_airtime)
+        # channel_airtime.append(tx.sum() * airtime + acks * ack_airtime)
+        channel_airtime.append(tx.sum() * airtime + acks * ack_airtime + beacon_airtime_per_report)
 
     pdr = np.array(pdr)
     energy = np.array(energy)
@@ -292,9 +261,9 @@ def simulate_mesh(distances, rng, interval_s=600, policy='managed', repeats=5,
         energy_per_delivered = np.where(pdr > 0.01, energy / pdr, np.nan)
 
     # each node's transmissions per reporting round, as average power
-    node_power_w = phy_model.baseline_power_w(phy_model.BOARD_LISTEN_MA) + node_tx[1:] * tx_extra / interval_s
-    if policy == 'airtime':
-        node_power_w = node_power_w + beacon_timing()[1] / beacon_interval_s
+    #node_power_w = phy_model.baseline_power_w(phy_model.BOARD_LISTEN_MA) + node_tx[1:] * tx_extra / interval_s
+    node_power_w = (phy_model.baseline_power_w(phy_model.BOARD_LISTEN_MA) + node_tx[1:] * tx_extra / interval_s + beacon_w)
+    
 
     return {
         'distance_m': distances[0, 1:],

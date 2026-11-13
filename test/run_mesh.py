@@ -1,5 +1,4 @@
-"""monte carlo comparison of basic flooding, managed flooding, and airtime-aware forwarding
-with and without the gateway ack."""
+"""Monte carlo comparison of basic flooding, managed flooding, and airtime-aware forwarding."""
 
 from pathlib import Path
 
@@ -7,7 +6,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from mesh import gateway_cost, margin_matrix_db, packet_timing, simulate_flood, simulate_mesh
+from mesh import BEACON_INTERVAL_S, gateway_cost, margin_matrix_db, packet_timing, simulate_flood, simulate_mesh
 from topology import pairwise_distances_m, random_topology
 
 AREA_RADIUS_M = 1_500
@@ -17,7 +16,6 @@ REPEATS = 5
 INTERVAL_S = 600
 OUT = Path(__file__).parent / 'results_mesh'
 
-# name -> (policy, extra simulate options)
 VARIANTS = {
     'Basic flooding': ('basic', {}),
     'Managed flooding': ('managed', {}),
@@ -39,14 +37,17 @@ def run():
         for trial in range(TRIALS):
             distances = pairwise_distances_m(random_topology(node_count, AREA_RADIUS_M, rng))
             for name, (policy, opts) in VARIANTS.items():
-                result = simulate_mesh(distances, rng, INTERVAL_S, policy, REPEATS, **opts)
+                beacon_s = BEACON_INTERVAL_S if policy == 'airtime' else None
+                result = simulate_mesh(distances, rng, INTERVAL_S, policy, REPEATS, beacon_interval_s=beacon_s, **opts)
                 rows.append(pd.DataFrame(result).assign(node_count=node_count, trial=trial, variant=name))
         print(f'{node_count} nodes done')
     return pd.concat(rows, ignore_index=True)
 
+            
+
 
 def plot_flood_example(out_path):
-    # one far source, which nodes relayed under each variant
+    # one far source and nodes relayed to the gateway
     rng = np.random.default_rng(3)
     positions = random_topology(60, AREA_RADIUS_M, rng)
     distances = pairwise_distances_m(positions)
@@ -54,8 +55,8 @@ def plot_flood_example(out_path):
     cost = gateway_cost(margins, packet_timing('airtime')[0])
     source = int(np.argmax(distances[0, 1:])) + 1
 
-    fig, axes = plt.subplots(1, len(VARIANTS), figsize=(6.3 * len(VARIANTS), 6))
-    for ax, (name, (policy, opts)) in zip(axes, VARIANTS.items()):
+    fig, axes = plt.subplots(2, 2, figsize=(12.6, 12))
+    for ax, (name, (policy, opts)) in zip(axes.flat, VARIANTS.items()):
         flood = simulate_flood(source, margins, np.random.default_rng(7), policy, cost, **opts)
         relayed = flood['tx_count'] > 0
         relayed[source] = False
@@ -104,12 +105,12 @@ def plot_vs_node_count(df, out_path):
         power=('node_power_mw', 'mean')).reset_index()
     per_trial['energy_per_delivered'] = per_trial.energy / per_trial.delivered
 
-    fig, axes = plt.subplots(1, 4, figsize=(21, 4.6))
-    panels = (('pdr', 'Network packet delivery ratio', 'linear'),
-              ('energy_per_delivered', 'TX energy per delivered packet (mJ)', 'log'),
-              ('airtime', 'Airtime per generated packet (s)', 'log'),
-              ('power', 'Mean node board power (mW)', 'linear'))
-    for ax, (col, ylabel, yscale) in zip(axes, panels):
+    fig, axes = plt.subplots(2, 2, figsize=(12.6, 9.2))
+    panels = (('pdr', 'Network packet delivery ratio', 'linear', 'lower left'),
+              ('energy_per_delivered', 'TX energy per delivered packet (mJ)', 'log', 'upper left'),
+              ('airtime', 'Airtime per generated packet (s)', 'log', 'upper left'),
+              ('power', 'Mean node board power (mW)', 'linear', 'upper left'))
+    for ax, (col, ylabel, yscale, legend_loc) in zip(axes.flat, panels):
         for name, g in per_trial.groupby('variant'):
             stats = g.groupby('node_count')[col]
             med = stats.median()
@@ -117,11 +118,8 @@ def plot_vs_node_count(df, out_path):
             ax.fill_between(med.index, stats.quantile(.25), stats.quantile(.75), color=COLORS[name], alpha=.15)
         ax.set(xlabel='Nodes in the same area', ylabel=ylabel, yscale=yscale)
         ax.grid(alpha=.3, which='both')
-    axes[0].set_ylim(0, 1.05)
-    axes[0].legend()
-    axes[1].legend(fontsize=8, loc='upper left')
-    axes[2].legend(fontsize=8, loc='upper left')
-    axes[3].legend(fontsize=8, loc='upper left')
+        ax.legend(fontsize=8, loc=legend_loc)
+    axes[0, 0].set_ylim(0, 1.05)
     fig.suptitle('Median over Monte Carlo trials, shaded band = IQR', fontsize=10)
     fig.tight_layout()
     fig.savefig(out_path, dpi=180)

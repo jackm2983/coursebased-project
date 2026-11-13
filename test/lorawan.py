@@ -1,9 +1,8 @@
-"""lorawan-style star network: every node uplinks straight to the gateway.
+"""Lorawan star network: every node uplinks straight to the gateway.
 
-energy is board level. a node sleeps between uplinks, and each uplink costs
-the class a cycle above sleep: radio preparation, the transmission, then the
-mcu waiting through both receive windows (casals et al. 2017).
-"""
+A node sleeps between uplinks, and each uplink costs a transmit cycle: 
+radio preparation, then transmission, then the mcu waiting through both receive windows. 
+Based on Casals et al. 2017."""
 
 import numpy as np
 
@@ -16,7 +15,7 @@ LORAWAN_OVERHEAD_BYTES = 13
 PAYLOAD_BYTES = LORAWAN_OVERHEAD_BYTES + APP_PAYLOAD_BYTES
 PREAMBLE_SYMBOLS = 8
 
-# us915 uplink data rates (lorawan regional parameters rp002)
+# us915 uplink data rates
 # dr0-dr3 are sf10-sf7 at 125 khz, dr4 is sf8 at 500 khz
 US915_UPLINK = ((10, 125.0), (9, 125.0), (8, 125.0), (7, 125.0), (8, 500.0))
 US915_MAX_DWELL_S = 0.4
@@ -26,7 +25,7 @@ LORAWAN_CR = 1                 # coding rate fixed at 4/5
 TX_POWERS_DBM = (2, 5, 8, 11, 14, 17, 20, 22)
 RELIABILITY_TARGET = 0.90
 
-# class a cycle timing, matching the firmware measurements
+# Casals LoraWAN transmit timings.
 PREP_S = 0.025                 # radio wake and configuration before tx
 RECEIVE_DELAY2_S = 2.0         # rx2 opens 2 s after the uplink ends
 RX_WINDOW_SYMBOLS = 8
@@ -38,7 +37,7 @@ def airtime_s(config):
 
 
 def cycle_extra_energy_j(config):
-    # one uplink cycle above the sleep baseline: tx, then the mcu busy from
+    # one uplink cycle: tx, then the mcu busy from
     # preparation through the end of the second receive window
     tx = phy_model.tx_extra_energy_j(config, PAYLOAD_BYTES, PREAMBLE_SYMBOLS,
                                       baseline_ma=phy_model.BOARD_SLEEP_MA)
@@ -49,7 +48,7 @@ def cycle_extra_energy_j(config):
 
 def candidate_configs(us915=True):
     # us915 limits uplinks to dr0-dr4 and a 400 ms dwell time. us915=False
-    # allows any sf/bw/cr, which is the "high sf straight to the gateway" option
+    # allows any sf/bw/cr
     if not us915:
         return [Phy(sf, bw, cr, p) for sf in range(7, 13) for bw in (125.0, 250.0, 500.0)
                 for cr in (1, 2, 3, 4) for p in TX_POWERS_DBM]
@@ -58,7 +57,7 @@ def candidate_configs(us915=True):
 
 
 def choose_config(distance_m, configs):
-    # adr-like choice: lowest cycle energy meeting the reliability target,
+    # lowest cycle energy meeting the reliability target,
     # otherwise the most reliable option available
     reliable = [c for c in configs if phy_model.link_pdr(distance_m, c) >= RELIABILITY_TARGET]
     if reliable:
@@ -67,8 +66,11 @@ def choose_config(distance_m, configs):
 
 
 def aloha_success(configs, interval_s, channels=US915_UPLINK_CHANNELS):
-    # pure aloha at the gateway. only same sf and bw uplinks collide, and
-    # uplinks are spread over `channels` frequencies. capture is ignored
+    # nodes are simulated one by one, but want to account for collisions.
+    # pure aloha. only same sf and bw uplinks collide.
+    # collision probability determined from given how many other nodes share this SF and channel, 
+    # and how long their packets are.
+    # (link success probability times collision survival probability).
     load = np.array([airtime_s(c) / interval_s for c in configs]) / channels
     keys = [(c.sf, c.bw_khz) for c in configs]
     success = np.ones(len(configs))
@@ -80,12 +82,6 @@ def aloha_success(configs, interval_s, channels=US915_UPLINK_CHANNELS):
 
 
 def simulate_star(distances, interval_s=600, us915=True):
-    """per-node results for one topology. distances[0] is the gateway row.
-
-    energy_mj is the cycle energy above sleep for one uplink. node_power_mw
-    is the average board power: sleep baseline plus one cycle per interval.
-    the gateway is mains powered and not counted.
-    """
     options = candidate_configs(us915)
     node_dist = distances[0, 1:]
     configs = [choose_config(d, options) for d in node_dist]

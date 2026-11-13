@@ -1,4 +1,4 @@
-"""monte carlo runs of the lorawan star over random topologies."""
+"""Monte carlo runs of the lorawan star topologies."""
 
 from pathlib import Path
 
@@ -30,7 +30,7 @@ def run(us915):
 
 
 def plot_sf_map(out_path):
-    # one example deployment, nodes colored by the sf they chose
+    # one example with nodes colored by the sf they chose
     rng = np.random.default_rng(1)
     positions = random_topology(100, AREA_RADIUS_M, rng)
     fig, axes = plt.subplots(1, 2, figsize=(13, 6))

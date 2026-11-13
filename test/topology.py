@@ -1,6 +1,7 @@
+"""Generates the map of nodes with uniform density based on a given radius, number of nodes, and seed."""
+
 import numpy as np
 import matplotlib.pyplot as plt
-
 
 def random_topology(node_count: int, area_radius_m: float, 
                     rng: np.random.Generator) -> np.ndarray:
