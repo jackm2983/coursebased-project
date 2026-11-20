@@ -46,10 +46,11 @@ def beacon_timing():
 
 
 # long_fast preset at max power, hop limit 3 (up to 3 relays)
-LONG_FAST = Phy(sf=11, bw_khz=250.0, cr=1, tx_dbm=22)
-# LONG_FAST = Phy(sf=7, bw_khz=500.0, cr=1, tx_dbm=22) # SHORT_TURBO , not used yet
+# LONG_FAST = Phy(sf=11, bw_khz=250.0, cr=1, tx_dbm=22)
+# LONG_FAST = Phy(sf=9, bw_khz=250.0, cr=1, tx_dbm=22) # MEDIUM_FAST
+LONG_FAST = Phy(sf=12, bw_khz=125.0, cr=1, tx_dbm=22) # LONG_SLOW
 
-HOP_LIMIT = 3
+HOP_LIMIT = 3 # default is 3
 MIN_LINK_PDR = 0.10  # links weaker than this are ignored when computing gateway cost
 
 
@@ -210,7 +211,7 @@ def simulate_flood(source, margins, rng, policy='managed', cost=None, hop_limit=
 
 def simulate_mesh(distances, rng, interval_s=600, policy='managed', repeats=5,
                   margins=None, cost=None, ack=False, beacon_interval_s=None, collisions=False,
-                  success=None, csma=False):
+                  success=None, csma=False, dead=None):
     """per-node results for one topology.
 
     energy_mj is the transmission energy above listening, summed over every node that transmitted a packet.
@@ -224,6 +225,13 @@ def simulate_mesh(distances, rng, interval_s=600, policy='managed', repeats=5,
     ack_airtime, ack_extra = ack_timing()
     if policy == 'airtime' and cost is None:
         cost = gateway_cost(margins, airtime)
+
+    # failed relays, costs still computed with every node alive
+    flood_margins = margins
+    if dead is not None:
+        flood_margins = margins.copy()
+        flood_margins[:, dead] = -np.inf
+
     n = distances.shape[0]
     node_tx = np.zeros(n)
     pdr, energy, hops, transmissions, channel_airtime = [], [], [], [], []
@@ -246,17 +254,17 @@ def simulate_mesh(distances, rng, interval_s=600, policy='managed', repeats=5,
         np.fill_diagonal(interferers, 0)
         duty = np.zeros(n)
         duty[1:] = simulate_mesh(distances, rng, interval_s, policy, repeats, margins, cost, ack,
-                                 beacon_interval_s)['tx_duty_cycle']
+                                 beacon_interval_s, dead=dead)['tx_duty_cycle']
         for _ in range(5):
             trial_success = np.exp(-2 * (interferers @ (duty[:, None] * links)))
             new_duty = simulate_mesh(distances, rng, interval_s, policy, repeats, margins, cost, ack,
-                                     beacon_interval_s, success=trial_success)['tx_duty_cycle']
+                                     beacon_interval_s, dead=dead, success=trial_success)['tx_duty_cycle']
             # damped update, flooding oscillates otherwise
             duty[1:] = 0.5 * duty[1:] + 0.5 * new_duty
         success = np.exp(-2 * (interferers @ (duty[:, None] * links)))
 
     for source in range(1, n):
-        floods = [simulate_flood(source, margins, rng, policy, cost, success=success, ack=ack) for _ in range(repeats)]
+        floods = [simulate_flood(source, flood_margins, rng, policy, cost, success=success, ack=ack) for _ in range(repeats)]
         tx = np.mean([f['tx_count'] for f in floods], axis=0)
         acks = np.mean([f['acks'] for f in floods])
         node_tx += tx
