@@ -1,5 +1,4 @@
 """Lorawan star vs managed flooding vs airtime-aware forwarding on the same networks.
-
 Per-packet energy (not including baseline power) and node average power (including baseline power)."""
 
 from pathlib import Path
@@ -12,19 +11,18 @@ from lorawan import simulate_star
 from mesh import margin_matrix_db, simulate_mesh
 from topology import pairwise_distances_m, random_topology
 
-AREA_RADIUS_M = 1_500
+AREA_RADIUS_M = 1500
 NODE_COUNTS = (10, 30, 60, 100)
 TRIALS = 20
 REPEATS = 10
 INTERVAL_S = 600
-OUT = Path(__file__).parent / 'results_compare'
+COLLISIONS = True
+CSMA = True
+OUT = Path(__file__).parent / 'results_compare_csma&collisions'
 
-# STRATEGIES = ('LoRaWAN US915', 'Star, any SF', 'Managed flooding', 'Airtime-aware', 'Airtime-aware + ACK')
-# COLORS = {'LoRaWAN US915': '#0072b2', 'Star, any SF': '#56b4e9',
-#           'Managed flooding': '#009e73', 'Airtime-aware': '#e69f00', 'Airtime-aware + ACK': "#A03F53"}
-STRATEGIES = ('LoRaWAN US915', 'Star, any SF', 'Managed flooding', 'Airtime-aware')
+STRATEGIES = ('LoRaWAN US915', 'Star, any SF', 'Managed flooding', 'Airtime-aware + ACK')
 COLORS = {'LoRaWAN US915': '#0072b2', 'Star, any SF': '#56b4e9',
-          'Managed flooding': '#009e73', 'Airtime-aware': '#e69f00'}
+          'Managed flooding': '#009e73', 'Airtime-aware + ACK': '#d55e00'}
 
 
 def run():
@@ -37,8 +35,10 @@ def run():
             results = {
                 'LoRaWAN US915': simulate_star(distances, INTERVAL_S, us915=True),
                 'Star, any SF': simulate_star(distances, INTERVAL_S, us915=False),
-                'Managed flooding': simulate_mesh(distances, rng, INTERVAL_S, 'managed', REPEATS, margins),
-                'Airtime-aware': simulate_mesh(distances, rng, INTERVAL_S, 'airtime', REPEATS, margins),
+                'Managed flooding': simulate_mesh(distances, rng, INTERVAL_S, 'managed', REPEATS, margins,
+                                                  collisions=COLLISIONS, csma=CSMA),
+                'Airtime-aware + ACK': simulate_mesh(distances, rng, INTERVAL_S, 'airtime', REPEATS, margins,
+                                                     ack=True, collisions=COLLISIONS, csma=CSMA),
             }
             for name, r in results.items():
                 rows.append({

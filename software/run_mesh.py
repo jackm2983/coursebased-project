@@ -6,17 +6,16 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from mesh import BEACON_INTERVAL_S, gateway_cost, margin_matrix_db, packet_timing, simulate_flood, simulate_mesh
+from mesh import gateway_cost, margin_matrix_db, packet_timing, simulate_flood, simulate_mesh
 from topology import pairwise_distances_m, random_topology
 
-AREA_RADIUS_M = 1_500
+AREA_RADIUS_M = 1500
 NODE_COUNTS = (10, 30, 60, 100)
 TRIALS = 20
 REPEATS = 10
 DROPOUT = 0.0
 INTERVAL_S = 600
-OUT = Path(__file__).parent / 'results_mesh_no_collisions_longslow_3hop'
-
+OUT = Path(__file__).parent / 'results_mesh_nocollisions_3hop_longfast'
 COLLISIONS = False
 CSMA = True
 
@@ -37,23 +36,18 @@ COLORS = {
 def run():
     rng = np.random.default_rng(0)
     dead_rng = np.random.default_rng(1)
-
     rows = []
     for node_count in NODE_COUNTS:
         for trial in range(TRIALS):
             distances = pairwise_distances_m(random_topology(node_count, AREA_RADIUS_M, rng))
             dead = dead_rng.random(node_count + 1) < DROPOUT
             dead[0] = False
-
             for name, (policy, opts) in VARIANTS.items():
-                beacon_s = BEACON_INTERVAL_S if policy == 'airtime' else None
-                result = simulate_mesh(distances, rng, INTERVAL_S, policy, REPEATS, 
-                                       beacon_interval_s=beacon_s, collisions=COLLISIONS, csma=CSMA, dead=dead, **opts)
+                result = simulate_mesh(distances, rng, INTERVAL_S, policy, REPEATS,
+                                       collisions=COLLISIONS, csma=CSMA, dead=dead, **opts)
                 rows.append(pd.DataFrame(result).assign(node_count=node_count, trial=trial, variant=name))
         print(f'{node_count} nodes done')
     return pd.concat(rows, ignore_index=True)
-
-            
 
 
 def plot_flood_example(out_path):

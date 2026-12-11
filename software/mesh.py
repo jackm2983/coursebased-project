@@ -1,14 +1,14 @@
 """Mesh forwarding policies comparison.
 
 Basic flooding: Every node relays every new packet once.
-Meshtastic Managed Flooding:  weak-snr receivers relay first (for more distance) 
+Meshtastic Managed Flooding:  weak-snr receivers relay first (for more distance)
         and a waiting node cancels if it hears another relay of the same packet.
 Airtime-aware forwarding: only nodes closer to the gateway (in
          expected airtime) relay, most progress first, and a waiting node
          cancels if it hears a relay at least as close as itself. If no
          closer node hears a relay, the nodes that did hear it relay instead.
          With gateway ack, the gateway answers the first copy it decodes with one short ack.
-         Waiting relays that hear it cancel. the ack is never relayed. 
+         Waiting relays that hear it cancel. the ack is never relayed.
 
 All three use the same preset, packet, power, and hop limit.
 
@@ -36,21 +36,12 @@ COST_FIELD_BYTES = 1                               # airtime policy carries the 
 ACK_BYTES = HEADER_BYTES + 1                       # header plus an ack type byte
 PREAMBLE_SYMBOLS = 16
 
-
-BEACON_BYTES = HEADER_BYTES + COST_FIELD_BYTES
-BEACON_INTERVAL_S = 3600
-def beacon_timing():
-    return (phy_model.airtime_s(LONG_FAST, BEACON_BYTES, PREAMBLE_SYMBOLS),
-            phy_model.tx_extra_energy_j(LONG_FAST, BEACON_BYTES, PREAMBLE_SYMBOLS))
-
-
-
 # long_fast preset at max power, hop limit 3 (up to 3 relays)
-# LONG_FAST = Phy(sf=11, bw_khz=250.0, cr=1, tx_dbm=22)
+LONG_FAST = Phy(sf=11, bw_khz=250.0, cr=1, tx_dbm=22)
 # LONG_FAST = Phy(sf=9, bw_khz=250.0, cr=1, tx_dbm=22) # MEDIUM_FAST
-LONG_FAST = Phy(sf=12, bw_khz=125.0, cr=1, tx_dbm=22) # LONG_SLOW
+# LONG_FAST = Phy(sf=12, bw_khz=125.0, cr=1, tx_dbm=22) # LONG_SLOW
 
-HOP_LIMIT = 3 # default is 3
+HOP_LIMIT = 3  # default is 3
 MIN_LINK_PDR = 0.10  # links weaker than this are ignored when computing gateway cost
 
 
@@ -67,6 +58,7 @@ def packet_timing(policy):
 def ack_timing():
     return (phy_model.airtime_s(LONG_FAST, ACK_BYTES, PREAMBLE_SYMBOLS),
             phy_model.tx_extra_energy_j(LONG_FAST, ACK_BYTES, PREAMBLE_SYMBOLS))
+
 
 def margin_matrix_db(distances, config=LONG_FAST):
     # mean link margin for every node pair, before shadow fading
@@ -210,11 +202,12 @@ def simulate_flood(source, margins, rng, policy='managed', cost=None, hop_limit=
 
 
 def simulate_mesh(distances, rng, interval_s=600, policy='managed', repeats=5,
-                  margins=None, cost=None, ack=False, beacon_interval_s=None, collisions=False,
+                  margins=None, cost=None, ack=False, collisions=False,
                   success=None, csma=False, dead=None):
     """per-node results for one topology.
 
-    energy_mj is the transmission energy above listening, summed over every node that transmitted a packet.
+    energy_mj is the transmission energy above listening, summed over every node that transmitted a packet,
+    plus the gateway ack when enabled.
     airtime_s is the channel airtime per packet, including gateway acks.
     node_power_mw is each node's average board power: listening plus its own
     transmissions and relays. gateway ack power not counted.
@@ -236,17 +229,6 @@ def simulate_mesh(distances, rng, interval_s=600, policy='managed', repeats=5,
     node_tx = np.zeros(n)
     pdr, energy, hops, transmissions, channel_airtime = [], [], [], [], []
 
-
-    beacon_w = 0.0
-    beacon_energy_per_report = 0.0
-    beacon_airtime_per_report = 0.0
-    if beacon_interval_s:
-        beacon_airtime, beacon_extra = beacon_timing()
-        beacon_w = beacon_extra / beacon_interval_s
-        rounds_per_beacon = beacon_interval_s / interval_s
-        beacon_energy_per_report = n * beacon_extra / rounds_per_beacon / (n - 1)
-        beacon_airtime_per_report = n * beacon_airtime / rounds_per_beacon / (n - 1)
-
     # aloha per receiver, with csma only nodes hidden from the sender interfere
     if collisions:
         links = link_pdr_matrix(margins)
@@ -254,28 +236,27 @@ def simulate_mesh(distances, rng, interval_s=600, policy='managed', repeats=5,
         np.fill_diagonal(interferers, 0)
         duty = np.zeros(n)
         duty[1:] = simulate_mesh(distances, rng, interval_s, policy, repeats, margins, cost, ack,
-                                 beacon_interval_s, dead=dead)['tx_duty_cycle']
+                                 dead=dead)['tx_duty_cycle']
         for _ in range(5):
             trial_success = np.exp(-2 * (interferers @ (duty[:, None] * links)))
             new_duty = simulate_mesh(distances, rng, interval_s, policy, repeats, margins, cost, ack,
-                                     beacon_interval_s, dead=dead, success=trial_success)['tx_duty_cycle']
+                                     dead=dead, success=trial_success)['tx_duty_cycle']
             # damped update, flooding oscillates otherwise
             duty[1:] = 0.5 * duty[1:] + 0.5 * new_duty
         success = np.exp(-2 * (interferers @ (duty[:, None] * links)))
 
     for source in range(1, n):
-        floods = [simulate_flood(source, flood_margins, rng, policy, cost, success=success, ack=ack) for _ in range(repeats)]
+        floods = [simulate_flood(source, flood_margins, rng, policy, cost, success=success, ack=ack)
+                  for _ in range(repeats)]
         tx = np.mean([f['tx_count'] for f in floods], axis=0)
         acks = np.mean([f['acks'] for f in floods])
         node_tx += tx
         delivered_hops = [f['hops'] for f in floods if f['delivered']]
         pdr.append(np.mean([f['delivered'] for f in floods]))
-        # energy.append(tx.sum() * tx_extra)
-        energy.append(tx.sum() * tx_extra + acks * ack_extra + beacon_energy_per_report)
+        energy.append(tx.sum() * tx_extra + acks * ack_extra)
         hops.append(np.mean(delivered_hops) if delivered_hops else np.nan)
         transmissions.append(tx.sum())
-        # channel_airtime.append(tx.sum() * airtime + acks * ack_airtime)
-        channel_airtime.append(tx.sum() * airtime + acks * ack_airtime + beacon_airtime_per_report)
+        channel_airtime.append(tx.sum() * airtime + acks * ack_airtime)
 
     pdr = np.array(pdr)
     energy = np.array(energy)
@@ -284,9 +265,7 @@ def simulate_mesh(distances, rng, interval_s=600, policy='managed', repeats=5,
         energy_per_delivered = np.where(pdr > 0.01, energy / pdr, np.nan)
 
     # each node's transmissions per reporting round, as average power
-    #node_power_w = phy_model.baseline_power_w(phy_model.BOARD_LISTEN_MA) + node_tx[1:] * tx_extra / interval_s
-    node_power_w = (phy_model.baseline_power_w(phy_model.BOARD_LISTEN_MA) + node_tx[1:] * tx_extra / interval_s + beacon_w)
-    
+    node_power_w = phy_model.baseline_power_w(phy_model.BOARD_LISTEN_MA) + node_tx[1:] * tx_extra / interval_s
 
     return {
         'distance_m': distances[0, 1:],
