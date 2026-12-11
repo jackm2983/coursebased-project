@@ -37,9 +37,9 @@ ACK_BYTES = HEADER_BYTES + 1                       # header plus an ack type byt
 PREAMBLE_SYMBOLS = 16
 
 # long_fast preset at max power, hop limit 3 (up to 3 relays)
-LONG_FAST = Phy(sf=11, bw_khz=250.0, cr=1, tx_dbm=22)
+# LONG_FAST = Phy(sf=11, bw_khz=250.0, cr=1, tx_dbm=22)
 # LONG_FAST = Phy(sf=9, bw_khz=250.0, cr=1, tx_dbm=22) # MEDIUM_FAST
-# LONG_FAST = Phy(sf=12, bw_khz=125.0, cr=1, tx_dbm=22) # LONG_SLOW
+LONG_FAST = Phy(sf=12, bw_khz=125.0, cr=1, tx_dbm=22) # LONG_SLOW
 
 HOP_LIMIT = 3  # default is 3
 MIN_LINK_PDR = 0.10  # links weaker than this are ignored when computing gateway cost

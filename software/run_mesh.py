@@ -14,10 +14,10 @@ NODE_COUNTS = (10, 30, 60, 100)
 TRIALS = 20
 REPEATS = 10
 DROPOUT = 0.0
-INTERVAL_S = 60
-OUT = Path(__file__).parent / 'results_mesh_collisions_CSMA_hiddenterminal_60s'
-COLLISIONS = True
-CSMA = True
+INTERVAL_S = 600
+OUT = Path(__file__).parent / 'results_mesh_nocollisions_3hop_longslow'
+COLLISIONS = False
+CSMA = False
 
 VARIANTS = {
     'Basic flooding': ('basic', {}),
